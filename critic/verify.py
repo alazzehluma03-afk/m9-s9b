@@ -95,7 +95,7 @@ def verify_claim(driver, claim: tuple[str, str, str]) -> Verdict:
     """
     subject_id, predicate, object_id = claim
 
-    # TODO — Stage 1: direct existence check.
+    # — Stage 1: direct existence check.
     #
     # For the "type" predicate, this is the reflexive case (subject_id ==
     # object_id), or equivalently a depth-0 SUBCLASS_OF traversal.
@@ -105,7 +105,7 @@ def verify_claim(driver, claim: tuple[str, str, str]) -> Verdict:
     # If the edge exists, return:
     #   Verdict("supported", [(subject_id, object_id)], 1.0)
 
-    # TODO — Stage 2: hierarchical entailment via [:SUBCLASS_OF*0..].
+    # — Stage 2: hierarchical entailment via [:SUBCLASS_OF*0..].
     #
     # Only relevant for the "type" predicate (the SUBCLASS_OF hierarchy
     # encodes is-a relations; recipe-level edges do not have a hierarchy
@@ -119,7 +119,7 @@ def verify_claim(driver, claim: tuple[str, str, str]) -> Verdict:
     # for depth >= 1, so the entailed-only label is distinguishable from
     # supported.
 
-    # TODO — Stage 3: domain/range violation detection.
+    #  — Stage 3: domain/range violation detection.
     #
     # Look up `predicate` in SCHEMA_CONSTRAINTS. If present, fetch the
     # actual labels of the subject and object nodes (you may use the
@@ -131,11 +131,42 @@ def verify_claim(driver, claim: tuple[str, str, str]) -> Verdict:
     # If the predicate is not in SCHEMA_CONSTRAINTS (e.g., "type"), skip
     # this stage and proceed to Stage 4.
 
-    # TODO — Stage 4: abstain. None of the prior stages fired.
+    #  — Stage 4: abstain. None of the prior stages fired.
     #
     #   return Verdict("unsupported", [], 0.5)
 
-    raise NotImplementedError(
-        "verify_claim is not yet implemented — see the cascade docstring "
-        "and Stretch Tue page."
-    )
+    subject_id, predicate, object_id = claim
+
+    if predicate == "type":
+        if subject_id == object_id:
+            return Verdict("supported", [(subject_id, object_id)], 1.0)
+    else:
+        if predicate in SCHEMA_CONSTRAINTS:
+            query = f"MATCH (h:Entity {{id: $subject_id}})-[:{predicate}]->(t:Entity {{id: $object_id}}) RETURN h.id, t.id LIMIT 1"
+            with driver.session() as session:
+                result = session.run(query, subject_id=subject_id, object_id=object_id)
+                if result.single():
+                    return Verdict("supported", [(subject_id, object_id)], 1.0)
+
+    if predicate == "type":
+        query = (
+            "MATCH path = (h:Entity {id: $subject_id})-[:SUBCLASS_OF*1..]->(t:Entity {id: $object_id}) "
+            "RETURN [n IN nodes(path) | n.id] AS chain LIMIT 1"
+        )
+        with driver.session() as session:
+            result = session.run(query, subject_id=subject_id, object_id=object_id)
+            row = result.single()
+            if row:
+                return Verdict("entailed", [tuple(row["chain"])], 0.7)
+
+    if predicate in SCHEMA_CONSTRAINTS:
+        expected_source, expected_target = SCHEMA_CONSTRAINTS[predicate]
+        source_labels = _labels_of(driver, subject_id)
+        target_labels = _labels_of(driver, object_id)
+        
+        if source_labels and expected_source not in source_labels:
+            return Verdict("contradicted", [(subject_id, object_id)], 0.8)
+        if target_labels and expected_target not in target_labels:
+            return Verdict("contradicted", [(subject_id, object_id)], 0.8)
+
+    return Verdict("unsupported", [], 0.5)
